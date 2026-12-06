@@ -8,6 +8,7 @@
     price_path.png            result 3: price against the fundamental value, one seed
     risk_convergence.png      result 4: Monte Carlo error vs paths, and run time vs paths (CPU and GPU)
     risk_live.png             result 4: live option price and value at risk, simulated vs closed form
+    viewer_fps.png            result 5: viewer frame rate and frame time vs book levels drawn
 
 A figure is skipped, with a message, if its input file is missing, so this can
 be run after only some of the experiments. Needs matplotlib.
@@ -330,6 +331,41 @@ def plot_risk_live(results):
     save(figure, results, "risk_live.png")
 
 
+def plot_viewer(results):
+    path = os.path.join(results, "viewer_fps.csv")
+    if not os.path.isfile(path):
+        print("skipping viewer figure: no " + path)
+        return
+    rows = read_rows(path)
+    levels = [int(r["levels_per_side"]) for r in rows]
+    renderer = rows[0]["renderer"]
+    look = STYLE["cuda"]
+
+    figure, (left, right) = plt.subplots(1, 2, figsize=(11.0, 4.0), sharex=True)
+    left.plot(levels, [float(r["fps"]) for r in rows], color=look["color"], marker="o", linewidth=2, markersize=6)
+    left.set_xscale("log")
+    left.set_yscale("log")
+    left.set_xlabel("Book levels per side drawn", color=INK)
+    left.set_ylabel("Frames per second (log scale)", color=INK)
+    left.axhline(60.0, color=MUTED, linewidth=1, linestyle="--")
+    left.annotate("60 fps", xy=(levels[0], 60.0), xytext=(0, 4), textcoords="offset points", color=MUTED, fontsize=8)
+    left.set_title("Viewer frame rate, vsync off", color=INK, fontsize=10, loc="left")
+    style_axes(left)
+
+    right.plot(levels, [float(r["p50_ms"]) for r in rows], color=look["color"], marker="o", linewidth=2,
+               markersize=6, label="Median frame")
+    right.plot(levels, [float(r["p99_ms"]) for r in rows], color=STYLE["cpu"]["color"], marker="s",
+               linestyle="--", linewidth=2, markersize=6, label="99th percentile frame")
+    right.set_xscale("log")
+    right.set_yscale("log")
+    right.set_xlabel("Book levels per side drawn", color=INK)
+    right.set_ylabel("Frame time (ms, log scale)", color=INK)
+    right.set_title("Frame time on " + renderer, color=INK, fontsize=10, loc="left")
+    right.legend(frameon=False, fontsize=8)
+    style_axes(right)
+    save(figure, results, "viewer_fps.png")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--results", default="results", help="directory with the CSV files; figures go here too")
@@ -341,6 +377,7 @@ def main():
     plot_price(args.results)
     plot_convergence(args.results)
     plot_risk_live(args.results)
+    plot_viewer(args.results)
 
 
 if __name__ == "__main__":

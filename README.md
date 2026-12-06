@@ -10,7 +10,7 @@ The approved statement of work for this project was submitted under the working 
 |---|---|
 | Student | Michael Incorvaia (individual project, no team) |
 | Special topics | Sockets, `std::thread` (core); CUDA (risk engine); OpenGL (viewer) |
-| Status | Tiers 1 and 2 done with PACE-ICE results (H100 for the GPU). Next: the OpenGL viewer (Tier 3), then the report and video. See [PLAN.md](PLAN.md) |
+| Status | All three tiers built. Results 1 to 4 and 6 measured on PACE-ICE; result 5 (viewer frame rate) is measured on a desktop GPU. See [PLAN.md](PLAN.md) |
 
 ---
 
@@ -60,7 +60,8 @@ The project is built in three tiers. Tier 1 (exchange + agents) is a complete pr
 | `PathGenerator` (`CpuPathGenerator`, `CudaPathGenerator`) | Exact geometric Brownian motion samples; one-thread CPU reference and cuRAND GPU version behind one interface | done |
 | `OptionPricer` | Monte Carlo European option price with standard error | done |
 | `RiskMonitor` | Live market data to realized volatility, option prices, per-agent VaR and expected shortfall | done |
-| `DepthRenderer` | OpenGL heatmap | planned |
+| `DepthHistory`, `SyntheticBook` | Book snapshots binned into heatmap columns (ring buffer, no OpenGL); synthetic books for the benchmark | done |
+| `DepthRenderer` | OpenGL 3.3 depth heatmap, mid-price line and depth ladder | done |
 
 ## Measurable results
 
@@ -148,8 +149,8 @@ Sockets use the POSIX API, so the exchange and agents build on Linux and macOS, 
 | Library | Used for | Link | How it is obtained |
 |---|---|---|---|
 | doctest 2.4.11 | Unit tests | https://github.com/doctest/doctest | Vendored in `third_party/doctest/` (header only, MIT) |
-| GLFW 3 | Viewer window and input | https://www.glfw.org/ | System package (`libglfw3-dev`), viewer only |
-| GLEW | OpenGL function loading | https://glew.sourceforge.net/ | System package (`libglew-dev`), viewer only |
+| GLFW 3.3 | Viewer window and input | https://www.glfw.org/ | System package (`libglfw3-dev`), viewer only |
+| GLEW 2.2 | OpenGL function loading | https://glew.sourceforge.net/ | System package (`libglew-dev`), viewer only |
 | cuRAND | GPU random numbers | https://docs.nvidia.com/cuda/curand/ | Ships with the CUDA Toolkit |
 
 The headless build needs nothing beyond a C++17 compiler and CMake. It was built and run on PACE-ICE node `atl1-1-03-011-3-0` (Intel Xeon Platinum 8462Y+); `results/environment.txt` records the exact machine, compiler and commit behind the numbers in `results/`.
@@ -311,11 +312,25 @@ It also writes `results/environment.txt` (node, CPU, compiler and CMake versions
 
 The live engine estimates volatility from the prices it sees, prices an at-the-money call and put by Monte Carlo next to their Black-Scholes values, and computes every agent's 99% value at risk and expected shortfall over the next 1,000 ticks, next to the closed-form values. Without a GPU, or in a build without CUDA, everything runs on the CPU; the GPU test case is skipped with a message rather than failing.
 
-### Viewer (planned)
+### Viewer (result 5)
+
+Needs a display and OpenGL 3.3. On Windows use WSL2 (WSLg draws the window and uses the GPU through Direct3D 12); on Linux any desktop works. One-time set-up on Ubuntu or WSL2:
 
 ```bash
-./build/agora_viewer --host 127.0.0.1 --port 9000
+sudo apt update && sudo apt install -y build-essential cmake libglfw3-dev libglew-dev mesa-utils
 ```
+
+```bash
+# Watch a market: live mode at 50 ticks per second, 16 agents, the viewer attached
+./scripts/run_market.sh --mix "mm:2,zi:6,value:4,trend:4" --live --tick-ms 20 --ticks 3000 --viewer
+
+# Frame-rate benchmark: build, check the renderer, measure, plot (writes results/viewer_fps.csv)
+./scripts/viewer_run.sh
+```
+
+The viewer connects as a read-only observer that also asks for the book depth after every tick (a `Depth` message, which the agents never receive). Left: a heatmap of the book over time, bids in blue below the mid price and asks in orange above it, brighter for more resting quantity, with the mid price drawn over it. Right: the current book as one bar per price level. The title bar shows the tick, best prices, trade count and frame rate. A network thread reads the socket and hands snapshots to the render thread, so drawing never waits on the network.
+
+The heatmap is a two-channel float texture used as a ring buffer: each snapshot uploads one column, and the scroll is a texture-coordinate offset in the shader. The benchmark (`agora_viewer --bench`) feeds the renderer a new synthetic book every frame with an exact number of levels per side, vsync off, because a live Agora book only holds a few dozen levels per side, too few to show how cost grows with depth.
 
 ---
 
@@ -328,9 +343,9 @@ src/io/          command log (binary, for replay) and trade log (CSV)
 include/agora/queue/  SPSC ring buffer and mutex queue (header-only templates)
 src/net/         binary protocol, sockets, Session, Gateway, market data feed, exchange server
 src/agents/      Agent base class, runner and strategies
-apps/            command line programs: agora_exchange, agora_agent, agora_risk, agora_bench_latency, agora_replay, agora_engine_bench
+apps/            command line programs: agora_exchange, agora_agent, agora_risk, agora_viewer, agora_bench_latency, agora_replay, agora_engine_bench
 src/risk/        risk engine: Black-Scholes, CPU and CUDA path generators, pricer, VaR/ES, live monitor
-src/viewer/      OpenGL depth viewer                                   (planned)
+src/viewer/      depth history (plain C++) and the OpenGL renderer
 tests/           doctest unit tests
 scripts/         run, benchmark, statistics, plotting and packaging scripts
 results/         CSVs and plots used in the report

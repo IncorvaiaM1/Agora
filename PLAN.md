@@ -64,9 +64,11 @@ Live rerun on the H100 (Nov 23, commit 8d89792) with the fix: positions and the 
 
 **Tier 2 is complete (Nov 23), six days ahead of M3.** Results 1, 2, 3, 4 and 6 now have data, figures and a README write-up; only result 5 (viewer frame rate) is left.
 
+Tier 3 code (Dec 6): `Depth` protocol message (sent only to sessions that set the new `kFlagDepth`, so agents and determinism are unaffected), `DepthHistory` and `SyntheticBook` (plain C++, unit tested), `DepthRenderer` (OpenGL 3.3: ring-buffer heatmap texture, mid line, instanced depth ladder), `agora_viewer` with live and benchmark modes, `run_market.sh --viewer`, `scripts/viewer_run.sh`, `viewer_fps.png` in `plots.py`. 70 test cases pass. Checked off PACE under a virtual display with Mesa's software renderer: the live view renders correctly (one bug found and fixed: the first depth snapshot of a session is an empty book, which had fixed the price grid around zero), and the benchmark gives 299 fps at 10 levels per side down to 10 fps at 100,000, on the CPU. Those software numbers are not the result.
+
 Left:
-1. Tier 3, the OpenGL viewer. Keep-or-cut decision on Wed Dec 2.
-2. LaTeX report and video; code freeze Sat Dec 5; submit Mon Dec 7.
+1. Result 5 on the RTX 5060 PC under WSL2: `./scripts/viewer_run.sh`, then commit `results/viewer_fps.csv` and `results/environment_viewer.txt`.
+2. Video, report, final PACE rerun on the submitted commit, packaging check.
 
 Still open from section 2: confirm what the submitted SOW says (name, result 6 wording). Result 6 as originally worded ("two runs with the same seed produce byte-identical trade logs") now holds in lockstep mode, which is the default of `run_market.sh`.
 

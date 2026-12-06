@@ -106,6 +106,13 @@ add_library(agora_risk STATIC
 target_link_libraries(agora_risk PUBLIC agora_net PRIVATE agora_warnings)
 
 # ---------------------------------------------------------------------------
+# Viewer core (Tier 3): the depth history behind the heatmap. Plain C++ with no
+# OpenGL, so it is always built and its tests run on PACE-ICE too.
+# ---------------------------------------------------------------------------
+add_library(agora_viewer_core STATIC src/viewer/depth_history.cpp)
+target_link_libraries(agora_viewer_core PUBLIC agora_net PRIVATE agora_warnings)
+
+# ---------------------------------------------------------------------------
 # Programs
 # ---------------------------------------------------------------------------
 add_executable(agora_replay apps/replay_main.cpp)
@@ -171,7 +178,22 @@ if(AGORA_WITH_CUDA)
 endif()
 
 if(AGORA_WITH_GL)
-    message(STATUS "Agora: OpenGL viewer enabled (requires GLFW and GLEW)")
+    # The viewer needs a display, OpenGL 3.3, GLFW and GLEW. On Ubuntu (and WSL2):
+    #   sudo apt install libglfw3-dev libglew-dev
+    # Without them the rest of the project still builds; only the viewer is skipped.
+    set(OpenGL_GL_PREFERENCE GLVND)
+    find_package(OpenGL)
+    find_package(GLEW)
+    find_package(glfw3 3.3 QUIET)
+    if(OPENGL_FOUND AND GLEW_FOUND AND glfw3_FOUND)
+        add_executable(agora_viewer apps/viewer_main.cpp src/viewer/depth_renderer.cpp)
+        target_link_libraries(agora_viewer PRIVATE agora_viewer_core glfw GLEW::GLEW OpenGL::GL agora_warnings)
+        message(STATUS "Agora: OpenGL viewer enabled")
+    else()
+        message(WARNING "Agora: OpenGL, GLEW or GLFW not found, building without the viewer "
+                        "(on Ubuntu: sudo apt install libglfw3-dev libglew-dev)")
+        set(AGORA_WITH_GL OFF)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -189,9 +211,10 @@ if(AGORA_BUILD_TESTS)
         tests/test_queues.cpp
         tests/test_agents.cpp
         tests/test_risk.cpp
+        tests/test_viewer.cpp
         tests/test_exchange.cpp)
     target_include_directories(agora_tests SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
-    target_link_libraries(agora_tests PRIVATE agora_agents agora_risk agora_warnings)
+    target_link_libraries(agora_tests PRIVATE agora_agents agora_risk agora_viewer_core agora_warnings)
     if(TARGET agora_risk_cuda)
         # Runs the GPU generator through the same checks as the CPU one.
         target_link_libraries(agora_tests PRIVATE agora_risk_cuda)

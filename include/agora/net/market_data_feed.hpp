@@ -35,6 +35,12 @@ class MarketDataFeed
     /// Queues the start-of-tick snapshot for every session.
     void publishTick(const Tick& tick);
 
+    /// True if any session asked for depth, so the exchange can skip building it otherwise.
+    bool hasDepthSubscribers() const noexcept;
+
+    /// Queues the book depth for the sessions that asked for it.
+    void publishDepth(const Depth& depth);
+
     /// Queues the end-of-session notice for every session.
     void publishEnd(const End& end);
 

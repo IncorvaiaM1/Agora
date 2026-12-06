@@ -53,6 +53,22 @@ void MarketDataFeed::publishTick(const Tick& tick)
     }
 }
 
+bool MarketDataFeed::hasDepthSubscribers() const noexcept
+{
+    return std::any_of(m_sessions.begin(), m_sessions.end(), [](const Session* session) { return session->wantsDepth(); });
+}
+
+void MarketDataFeed::publishDepth(const Depth& depth)
+{
+    for (Session* session : m_sessions)
+    {
+        if (session->wantsDepth())
+        {
+            session->send(depth);
+        }
+    }
+}
+
 void MarketDataFeed::publishEnd(const End& end)
 {
     for (Session* session : m_sessions)

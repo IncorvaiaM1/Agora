@@ -5,10 +5,13 @@
 # Usage: ./scripts/run_market.sh [--agents N | --mix SPEC] [--ticks T] [--seed S]
 #                                [--port P] [--queue spsc|mutex] [--live]
 #                                [--tick-ms M] [--out DIR] [--build DIR]
-#                                [--risk cpu|cuda] [--risk-every K]
+#                                [--risk cpu|cuda] [--risk-every K] [--viewer]
 #
 # --risk B     Also run the live risk engine (agora_risk live) on backend B as a
 #              read-only observer. It writes DIR/risk.csv and DIR/risk_agents.csv.
+# --viewer     Also open the OpenGL depth viewer (needs a display). Best with
+#              --live --tick-ms 20, so the picture moves at a watchable speed.
+#              The script does not wait for the window; close it when done.
 #
 # --agents N   N zero-intelligence agents (the random-walk-like baseline).
 # --mix SPEC   A mix of strategies, e.g. --mix "mm:2,zi:6,value:4,trend:4".
@@ -30,6 +33,7 @@ out=logs
 build=build
 risk=""
 risk_every=1000
+viewer=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -45,6 +49,7 @@ while [[ $# -gt 0 ]]; do
         --live)    mode=live;    shift ;;
         --risk)    risk="$2";    shift 2 ;;
         --risk-every) risk_every="$2"; shift 2 ;;
+        --viewer)  viewer=1;     shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -101,6 +106,19 @@ if [[ -n "$risk" ]]; then
         sleep 0.1
     done
     grep -q "connected" "$out/risk.txt" || { echo "risk engine did not connect within 60 s" >&2; exit 1; }
+fi
+
+# Same for the viewer: it must be watching before the market starts.
+if [[ "$viewer" == 1 ]]; then
+    "$build/agora_viewer" --port "$port" > "$out/viewer.txt" 2>&1 &
+    viewer_pid=$!
+    for _ in $(seq 1 600); do
+        grep -q "connected" "$out/viewer.txt" 2> /dev/null && break
+        kill -0 "$viewer_pid" 2> /dev/null || { echo "viewer exited early:" >&2; cat "$out/viewer.txt" >&2; exit 1; }
+        sleep 0.1
+    done
+    grep -q "connected" "$out/viewer.txt" || { echo "viewer did not connect within 60 s" >&2; exit 1; }
+    head -n 1 "$out/viewer.txt"
 fi
 
 agent_pids=()

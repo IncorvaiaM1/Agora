@@ -43,6 +43,7 @@ struct ExchangeConfig
 
     Price initialFundamental = 10'000; ///< Starting fundamental value in ticks.
     Price fundamentalStep = 3;         ///< The fundamental moves by a uniform draw in [-step, +step] per tick.
+    std::size_t depthLevels = 100;     ///< Price levels per side in Depth messages (for the viewer).
 
     bool checkInvariants = false;       ///< Verify book invariants and conservation after every command.
     std::ostream* tradeLog = nullptr;   ///< If set, receives the trade log CSV.

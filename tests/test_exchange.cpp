@@ -308,6 +308,62 @@ TEST_CASE("exchange: resting orders are cancelled when their owner disconnects")
     CHECK(exchange.engine().book().empty());
 }
 
+TEST_CASE("exchange: book depth goes to the sessions that ask for it, and only to them")
+{
+    ExchangeConfig config;
+    config.tickMillis = 5;
+    config.depthLevels = 2;
+    TestExchange exchange(config);
+
+    // A trader rests three bids and one ask.
+    const auto trader = connectAs(exchange.port(), 1, WelcomeStatus::Ok);
+    for (const Price price : {Price{100}, Price{99}, Price{98}})
+    {
+        trader->send(NewOrder{static_cast<ClientOrderId>(price), Side::Buy, OrderType::Limit, price, 5});
+    }
+    trader->send(NewOrder{1, Side::Sell, OrderType::Limit, 105, 3});
+    REQUIRE(trader->flush());
+
+    // An observer that asks for depth.
+    ClientConnection viewer("127.0.0.1", exchange.port());
+    Hello hello;
+    hello.flags = kFlagObserver | kFlagMarketData | kFlagDepth;
+    viewer.send(hello);
+    REQUIRE(viewer.flush());
+    expect<Welcome>(viewer);
+
+    // Every Depth follows its Tick; wait for one that shows the whole book.
+    bool sawFullBook = false;
+    for (int i = 0; i < 400 && !sawFullBook; ++i)
+    {
+        ServerMessage message;
+        REQUIRE(viewer.receive(message));
+        if (const auto* depth = std::get_if<Depth>(&message))
+        {
+            if (depth->bids.size() == 2 && depth->asks.size() == 1)
+            {
+                // Capped at depthLevels, best price first.
+                CHECK(depth->bids[0].price == 100);
+                CHECK(depth->bids[1].price == 99);
+                CHECK(depth->bids[0].quantity == 5);
+                CHECK(depth->asks[0].price == 105);
+                sawFullBook = true;
+            }
+        }
+    }
+    CHECK(sawFullBook);
+
+    // The trader never asked for depth and never gets it.
+    exchange.stop();
+    ServerMessage message;
+    bool traderSawDepth = false;
+    while (trader->receive(message))
+    {
+        traderSawDepth = traderSawDepth || std::holds_alternative<Depth>(message);
+    }
+    CHECK_FALSE(traderSawDepth);
+}
+
 TEST_CASE("exchange: lockstep sessions are deterministic (result 6)")
 {
     const SessionResult first = runMarket(42, 6, 400, true, QueueKind::Spsc);

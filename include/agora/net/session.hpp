@@ -43,6 +43,7 @@ class Session
     AgentId agent() const noexcept { return m_agent; }
     bool wantsMarketData() const noexcept { return (m_flags & kFlagMarketData) != 0; }
     bool isObserver() const noexcept { return (m_flags & kFlagObserver) != 0; }
+    bool wantsDepth() const noexcept { return (m_flags & kFlagDepth) != 0; }
 
     /// Encodes @p message into the outbound buffer. Nothing is sent until flush().
     template <typename Message> void send(const Message& message)

@@ -4,7 +4,9 @@
  */
 #include "agora/net/protocol.hpp"
 
+#include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace agora::net
 {
@@ -52,6 +54,7 @@ class Reader
     explicit Reader(const unsigned char* data) : m_cursor(data) {}
 
     std::uint8_t u8() { return *m_cursor++; }
+    std::uint16_t u16() { return static_cast<std::uint16_t>(get(2)); }
     std::uint32_t u32() { return static_cast<std::uint32_t>(get(4)); }
     std::uint64_t u64() { return get(8); }
     std::int64_t i64() { return static_cast<std::int64_t>(get(8)); }
@@ -217,6 +220,27 @@ void encode(const End& message, Bytes& out)
 {
     Writer writer(out, MessageType::End, kEndSize);
     writer.u64(message.ticks);
+}
+
+void encode(const Depth& message, Bytes& out)
+{
+    const std::size_t bids = std::min(message.bids.size(), kMaxDepthLevels);
+    const std::size_t asks = std::min(message.asks.size(), kMaxDepthLevels);
+    Writer writer(out, MessageType::Depth, kDepthHeaderSize + (bids + asks) * kDepthLevelSize);
+    writer.u64(message.tick);
+    writer.u16(static_cast<std::uint16_t>(bids));
+    writer.u16(static_cast<std::uint16_t>(asks));
+    writer.pad(4);
+    for (std::size_t i = 0; i < bids; ++i)
+    {
+        writer.i64(message.bids[i].price);
+        writer.i64(message.bids[i].quantity);
+    }
+    for (std::size_t i = 0; i < asks; ++i)
+    {
+        writer.i64(message.asks[i].price);
+        writer.i64(message.asks[i].quantity);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -410,6 +434,37 @@ bool decode(const Frame& frame, ServerMessage& message)
         End end;
         end.ticks = reader.u64();
         message = end;
+        return true;
+    }
+    case MessageType::Depth:
+    {
+        if (frame.size < kDepthHeaderSize)
+        {
+            return false;
+        }
+        Depth depth;
+        depth.tick = reader.u64();
+        const std::size_t bids = reader.u16();
+        const std::size_t asks = reader.u16();
+        reader.skip(4);
+        if (bids > kMaxDepthLevels || asks > kMaxDepthLevels ||
+            frame.size != kDepthHeaderSize + (bids + asks) * kDepthLevelSize)
+        {
+            return false;
+        }
+        depth.bids.resize(bids);
+        depth.asks.resize(asks);
+        for (DepthLevel& level : depth.bids)
+        {
+            level.price = reader.i64();
+            level.quantity = reader.i64();
+        }
+        for (DepthLevel& level : depth.asks)
+        {
+            level.price = reader.i64();
+            level.quantity = reader.i64();
+        }
+        message = std::move(depth);
         return true;
     }
     default:

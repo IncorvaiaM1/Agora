@@ -390,6 +390,24 @@ void ExchangeServer::publishTick()
     tick.lastTradePrice = m_feed.lastTradePrice();
     m_feed.publishTick(tick);
 
+    // Full book depth, only for the sessions that asked (the viewer). Building it
+    // costs a walk over the top levels of the book, so skip it when nobody listens.
+    if (m_feed.hasDepthSubscribers())
+    {
+        const std::size_t levels = std::min(m_config.depthLevels, kMaxDepthLevels);
+        Depth depth;
+        depth.tick = m_tick;
+        for (const LevelSummary& level : book.depth(Side::Buy, levels))
+        {
+            depth.bids.push_back(DepthLevel{level.price, level.quantity});
+        }
+        for (const LevelSummary& level : book.depth(Side::Sell, levels))
+        {
+            depth.asks.push_back(DepthLevel{level.price, level.quantity});
+        }
+        m_feed.publishDepth(depth);
+    }
+
     if (m_config.tickLog != nullptr)
     {
         // Integers only, like the trade log, so the file is identical on every platform.

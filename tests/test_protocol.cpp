@@ -153,6 +153,48 @@ TEST_CASE("protocol: server messages round trip")
     CHECK(roundTripServer(End{500}).ticks == 500);
 }
 
+TEST_CASE("protocol: depth messages carry variable numbers of levels")
+{
+    Depth depth;
+    depth.tick = 42;
+    for (Price i = 0; i < 3; ++i)
+    {
+        depth.bids.push_back(DepthLevel{1000 - i, 10 + i});
+    }
+    depth.asks.push_back(DepthLevel{1002, 7});
+    const Depth back = roundTripServer(depth);
+    CHECK(back.tick == 42);
+    REQUIRE(back.bids.size() == 3);
+    REQUIRE(back.asks.size() == 1);
+    CHECK(back.bids[2].price == 998);
+    CHECK(back.bids[2].quantity == 12);
+    CHECK(back.asks[0].price == 1002);
+
+    // Empty book, and a full one at the size limit.
+    CHECK(roundTripServer(Depth{}).bids.empty());
+    Depth full;
+    full.bids.assign(kMaxDepthLevels, DepthLevel{1, 1});
+    full.asks.assign(kMaxDepthLevels, DepthLevel{2, 2});
+    const Depth fullBack = roundTripServer(full);
+    CHECK(fullBack.bids.size() == kMaxDepthLevels);
+    CHECK(fullBack.asks.back().quantity == 2);
+
+    // Levels beyond the limit are not sent.
+    full.bids.push_back(DepthLevel{3, 3});
+    CHECK(roundTripServer(full).bids.size() == kMaxDepthLevels);
+
+    // A header whose counts disagree with the payload length is refused.
+    Bytes bytes;
+    encode(depth, bytes);
+    bytes[kHeaderSize + 8] = 4; // claim 4 bids, but only 3 follow
+    FrameReader reader;
+    reader.append(bytes.data(), bytes.size());
+    Frame frame;
+    REQUIRE(reader.next(frame));
+    ServerMessage message;
+    CHECK_FALSE(decode(frame, message));
+}
+
 TEST_CASE("protocol: encoding is little-endian with a 4 byte header")
 {
     Bytes bytes;

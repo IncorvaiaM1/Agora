@@ -13,7 +13,10 @@
  * length does not match its type is a protocol error.
  *
  * Client to exchange: Hello, NewOrder, CancelOrder, TickDone.
- * Exchange to client: Welcome, Accepted, Rejected, Cancelled, Trade, Tick, End.
+ * Exchange to client: Welcome, Accepted, Rejected, Cancelled, Trade, Tick, Depth, End.
+ *
+ * Depth is the only variable-length message (its size depends on how many
+ * price levels it carries); every other payload has a fixed size.
  */
 #pragma once
 
@@ -34,8 +37,15 @@ constexpr std::uint32_t kProtocolVersion = 1;
 /// Size of the frame header in bytes.
 constexpr std::size_t kHeaderSize = 4;
 
-/// Largest payload of any message (Trade). Longer frames are rejected.
-constexpr std::size_t kMaxPayload = 64;
+/// Most price levels per side that one Depth message can carry.
+constexpr std::size_t kMaxDepthLevels = 1000;
+
+/// Size of a Depth payload before its levels, and of each level.
+constexpr std::size_t kDepthHeaderSize = 16;
+constexpr std::size_t kDepthLevelSize = 16;
+
+/// Largest payload of any message (a full Depth). Longer frames are rejected.
+constexpr std::size_t kMaxPayload = kDepthHeaderSize + 2 * kMaxDepthLevels * kDepthLevelSize;
 
 /// Growable byte buffer used for encoding.
 using Bytes = std::vector<unsigned char>;
@@ -53,14 +63,16 @@ enum class MessageType : std::uint8_t
     Cancelled = 19,
     Trade = 20,
     Tick = 21,
-    End = 22
+    End = 22,
+    Depth = 23
 };
 
 /// Bit flags carried in Hello.
 enum HelloFlags : std::uint8_t
 {
     kFlagMarketData = 1, ///< Send me every trade, not only my own.
-    kFlagObserver = 2    ///< I never trade (viewer, risk engine); do not wait for me in lockstep.
+    kFlagObserver = 2,   ///< I never trade (viewer, risk engine); do not wait for me in lockstep.
+    kFlagDepth = 4       ///< Send me the book depth (a Depth message) after every Tick.
 };
 
 /// Result of the handshake, carried in Welcome.
@@ -182,6 +194,28 @@ struct Tick
     Price lastTradePrice = 0;
 };
 
+/// One price level of the book: total resting quantity at one price.
+struct DepthLevel
+{
+    Price price = 0;
+    Quantity quantity = 0;
+};
+
+/**
+ * @brief The book's price levels at the start of a tick, best price first on each side.
+ *
+ * Sent right after Tick to sessions that asked for it (kFlagDepth), so the
+ * agents never pay for it. At most kMaxDepthLevels per side.
+ * Payload: tick u64 | bidCount u16 | askCount u16 | pad 4 |
+ *          (price i64 | quantity i64) x bidCount, then x askCount.
+ */
+struct Depth
+{
+    std::uint64_t tick = 0;
+    std::vector<DepthLevel> bids;
+    std::vector<DepthLevel> asks;
+};
+
 /// The session is over; the exchange closes the connection next. Payload: ticks u64.
 struct End
 {
@@ -192,7 +226,7 @@ struct End
 using ClientMessage = std::variant<Hello, NewOrder, CancelOrder, TickDone>;
 
 /// Any message the exchange can send.
-using ServerMessage = std::variant<Welcome, Accepted, Rejected, Cancelled, Trade, Tick, End>;
+using ServerMessage = std::variant<Welcome, Accepted, Rejected, Cancelled, Trade, Tick, End, Depth>;
 
 // ---------------------------------------------------------------------------
 // Encoding: each call appends one complete frame (header + payload) to @p out.
@@ -208,6 +242,9 @@ void encode(const Cancelled& message, Bytes& out);
 void encode(const Trade& message, Bytes& out);
 void encode(const Tick& message, Bytes& out);
 void encode(const End& message, Bytes& out);
+
+/// @pre At most kMaxDepthLevels levels per side (extra levels are not sent).
+void encode(const Depth& message, Bytes& out);
 
 /// One frame located inside a FrameReader's buffer.
 struct Frame

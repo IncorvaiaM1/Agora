@@ -156,9 +156,10 @@ RunSummary AgentRunner::run()
                     m_summary.endedCleanly = true;
                     running = false;
                 }
-                else if constexpr (std::is_same_v<Message, net::Welcome>)
+                else if constexpr (std::is_same_v<Message, net::Welcome> || std::is_same_v<Message, net::Depth>)
                 {
-                    // Only valid during the handshake; ignore a stray one.
+                    // Welcome is only valid during the handshake; Depth is never
+                    // requested by agents. Ignore either if one arrives.
                 }
                 else
                 {
