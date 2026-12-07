@@ -1,0 +1,9 @@
+date:     2026-12-07 01:19 UTC
+host:     Scintillant01
+os:       Ubuntu 26.04.1 LTS (WSL2)
+kernel:   6.18.58.1-microsoft-standard-WSL2
+renderer: D3D12 (NVIDIA GeForce RTX 5060)
+cpu:      AMD Ryzen 9 9900X 12-Core Processor
+compiler: c++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+cmake:    cmake version 4.2.3
+commit:   c1fd981
