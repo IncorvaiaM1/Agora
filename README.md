@@ -10,7 +10,7 @@ The approved statement of work for this project was submitted under the working 
 |---|---|
 | Student | Michael Incorvaia (individual project, no team) |
 | Special topics | Sockets, `std::thread` (core); CUDA (risk engine); OpenGL (viewer) |
-| Status | All three tiers built. Results 1 to 4 and 6 measured on PACE-ICE; result 5 (viewer frame rate) is measured on a desktop GPU. See [PLAN.md](PLAN.md) |
+| Status | All three tiers built and all six results measured: 1 to 4 and 6 on PACE-ICE, 5 on an RTX 5060 under WSL2. Remaining: report and video. See [PLAN.md](PLAN.md) |
 
 ---
 
@@ -128,6 +128,24 @@ Figures: `results/stylized_returns.png`, `results/stylized_acf.png`, `results/pr
 - Live: the risk engine follows a 16-agent mixed market as a read-only observer. Every 1,000 ticks it estimates volatility from the prices so far, prices an at-the-money call and put, and computes 99% value at risk and expected shortfall over the next 1,000 ticks for one share and for every agent's position. Over 20,000 ticks on the H100: 38 of the 40 option prices lie within two standard errors of Black-Scholes and the largest deviation is 2.87, as expected for 40 independent estimates; the simulated VaR and expected shortfall of one share stay within 0.6% and 0.9% of the closed form, and every agent's VaR within 0.25%. The run is deterministic like any lockstep run: the positions and volatility path it reports are identical to a CPU run of the same market on another machine.
 
 Figures: `results/risk_convergence.png`, `results/risk_live.png`.
+
+**Result 5: viewer frame rate.** `agora_viewer --bench` on an NVIDIA GeForce RTX 5060 (OpenGL 4.6 through Mesa's D3D12 driver under WSL2), 1280 x 720 window, vsync off, 5 s per book size, a new synthetic book every frame.
+
+| Levels per side | Frames per second | Median frame | 99th percentile frame |
+|---|---|---|---|
+| 10 | 870 | 1.09 ms | 1.83 ms |
+| 100 | 810 | 1.19 ms | 1.77 ms |
+| 1,000 | 815 | 1.20 ms | 1.77 ms |
+| 10,000 | 722 | 1.35 ms | 1.95 ms |
+| 30,000 | 556 | 1.71 ms | 2.37 ms |
+| 100,000 | 304 | 3.11 ms | 3.98 ms |
+
+- Up to about 10,000 levels per side the frame time sits near a floor of 1.1 to 1.3 ms that does not depend on the book: presenting the frame through WSL2's window system, polling events and uploading one heatmap column. Past that, the per-frame work that grows with the book (binning every level into the heatmap column on the CPU, and uploading and drawing one ladder bar per level) takes over, and the frame time roughly doubles from 30,000 to 100,000 levels.
+- Even at 100,000 levels per side, thousands of times deeper than a live Agora book (a few dozen levels per side), the viewer runs at 304 fps, five times a 60 Hz display.
+- The same benchmark on the same machine with Mesa's software renderer on the CPU ran at 775 fps at 10 levels but fell to 141 fps at 10,000 and 19.5 fps at 100,000; the GPU is about 15 times faster at the deepest book, and close to the same at the shallowest, where the fixed floor dominates both.
+- A handful of frames per run took 30 to 170 ms (the max column of `results/viewer_fps.csv`) while the 99th percentile stayed under 4 ms: isolated stalls in WSL2's window system rather than steady cost.
+
+Figure: `results/viewer_fps.png` (draw it with `python3 scripts/plots.py` where matplotlib is installed).
 
 **Result 6: correctness.** The book invariants and volume conservation are checked after every command in the tests and in `agora_replay --verify`. Two lockstep runs with the same seed give byte-identical trade logs, with either queue. The command log of any run, live ones included, replays to the same trade log. The same seeds gave the same statistics, digit for digit, under GCC 11 on Ubuntu and GCC 12 on PACE-ICE.
 
@@ -318,6 +336,12 @@ Needs a display and OpenGL 3.3. On Windows use WSL2 (WSLg draws the window and u
 
 ```bash
 sudo apt update && sudo apt install -y build-essential cmake libglfw3-dev libglew-dev mesa-utils
+```
+
+Under WSL2, check which GPU OpenGL uses before measuring anything: `glxinfo -B | grep "renderer string"`. `llvmpipe` means software rendering on the CPU. Recent Mesa can fall back to it under WSL2; force the Direct3D 12 driver with `GALLIUM_DRIVER=d3d12` (`viewer_run.sh` does this by itself when it sees WSL2's GPU device). On a machine with two GPUs, choose one by name with `MESA_D3D12_DEFAULT_ADAPTER_NAME`, for example:
+
+```bash
+export GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
 ```
 
 ```bash

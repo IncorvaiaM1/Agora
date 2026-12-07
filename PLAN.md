@@ -66,9 +66,14 @@ Live rerun on the H100 (Nov 23, commit 8d89792) with the fix: positions and the 
 
 Tier 3 code (Dec 6): `Depth` protocol message (sent only to sessions that set the new `kFlagDepth`, so agents and determinism are unaffected), `DepthHistory` and `SyntheticBook` (plain C++, unit tested), `DepthRenderer` (OpenGL 3.3: ring-buffer heatmap texture, mid line, instanced depth ladder), `agora_viewer` with live and benchmark modes, `run_market.sh --viewer`, `scripts/viewer_run.sh`, `viewer_fps.png` in `plots.py`. 70 test cases pass. Checked off PACE under a virtual display with Mesa's software renderer: the live view renders correctly (one bug found and fixed: the first depth snapshot of a session is an empty book, which had fixed the price grid around zero), and the benchmark gives 299 fps at 10 levels per side down to 10 fps at 100,000, on the CPU. Those software numbers are not the result.
 
-Left:
-1. Result 5 on the RTX 5060 PC under WSL2: `./scripts/viewer_run.sh`, then commit `results/viewer_fps.csv` and `results/environment_viewer.txt`.
-2. Video, report, final PACE rerun on the submitted commit, packaging check.
+Result 5 on the RTX 5060 under WSL2 (Dec 6): 870 fps at 10 levels per side, 722 at 10,000, 304 at 100,000; p99 frame time under 4 ms throughout. The first attempt silently rendered on the CPU (Mesa's llvmpipe: 775 fps at 10 levels, 19.5 at 100,000), and the second on the integrated AMD GPU; `GALLIUM_DRIVER=d3d12` with `MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA` fixed both. `viewer_run.sh` now sets the driver by itself under WSL2, and the README says how to pick the GPU. Written up in the README.
+
+**All three tiers are done and all six results measured (Dec 6).**
+
+Left (submit Mon Dec 7; Dec 8 is the hard deadline):
+1. Video: `run_market.sh --live --tick-ms 20 --ticks 3000 --viewer`, with the GPU settings above.
+2. LaTeX report.
+3. Final PACE rerun on the submitted commit (`pace_run.sh`, `pace_run.sh --gpu`) and the packaging check (`package.sh`, unzip, build, test).
 
 Still open from section 2: confirm what the submitted SOW says (name, result 6 wording). Result 6 as originally worded ("two runs with the same seed produce byte-identical trade logs") now holds in lockstep mode, which is the default of `run_market.sh`.
 

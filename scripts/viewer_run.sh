@@ -25,10 +25,18 @@ done
 cd "$(dirname "$0")/.."
 mkdir -p results
 
+# Under WSL2, recent Mesa tries a Vulkan route first and can fall back to
+# software rendering; ask for the Direct3D 12 driver unless the caller chose.
+# With two GPUs (integrated and discrete) pick one by name, e.g.
+#   MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA ./scripts/viewer_run.sh
+if [[ -e /dev/dxg && -z "${GALLIUM_DRIVER:-}" ]]; then
+    export GALLIUM_DRIVER=d3d12
+fi
+
 # Which renderer will OpenGL use? Under WSL2 it should name your GPU, as
 # "D3D12 (NVIDIA ...)". "llvmpipe" means software rendering on the CPU: the
 # benchmark still runs but measures the CPU, so say so in the report or fix it
-# (update WSL with `wsl --update` in Windows, and the NVIDIA Windows driver).
+# (update WSL with `wsl --update` in Windows, and the GPU's Windows driver).
 renderer="unknown (install mesa-utils for glxinfo)"
 if command -v glxinfo > /dev/null; then
     renderer=$(glxinfo -B 2> /dev/null | sed -n 's/^ *OpenGL renderer string: *//p')
