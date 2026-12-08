@@ -37,3 +37,5 @@ Final_Project.zip
 report/*.aux
 report/*.out
 report/*.toc
+report/*.bbl
+report/*.blg
