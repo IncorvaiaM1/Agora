@@ -135,7 +135,7 @@ set_target_properties(agora_risk_engine PROPERTIES OUTPUT_NAME agora_risk)
 target_link_libraries(agora_risk_engine PRIVATE agora_risk agora_warnings)
 
 # ---------------------------------------------------------------------------
-# Optional tiers. Targets are added as the code lands (see PLAN.md).
+# Optional tiers: CUDA (risk engine on the GPU) and OpenGL (viewer).
 # ---------------------------------------------------------------------------
 if(AGORA_WITH_CUDA)
     include(CheckLanguage)

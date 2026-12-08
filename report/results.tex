@@ -1,0 +1,122 @@
+% Agora: results exhibits for the video, in the order they are discussed.
+% Build:  cd report && pdflatex results.tex
+\documentclass[14pt]{extarticle}
+
+\usepackage[landscape,margin=0.6in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{../results/}}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.25}
+
+% One exhibit per page: a title line, a one-line note, then the table or figure.
+\newcommand{\exhibit}[2]{\clearpage{\LARGE\bfseries #1}\par\vspace{2pt}{\large #2}\par\vspace{14pt}}
+
+\begin{document}
+
+\begin{center}
+\vspace*{1.6in}
+{\Huge\bfseries Results}\\[14pt]
+{\Large Agora, ECE 6122 Fall 2026}\\[6pt]
+{\large Michael Incorvaia}
+\end{center}
+
+% ---------------------------------------------------------------- results 1 and 2
+\exhibit{Results 1 and 2: throughput and latency}{Median of 5 repeats, one order in flight per client. PACE-ICE, 12 cores of a Xeon Platinum 8462Y+.}
+\begin{center}
+\resizebox{0.85\linewidth}{!}{%
+\begin{tabular}{r rr rr}
+\toprule
+& \multicolumn{2}{c}{\textbf{Orders per second}} & \multicolumn{2}{c}{\textbf{Round trip p50 / p99 / p99.9 (\textmu s)}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+\textbf{Clients} & \textbf{Lock-free} & \textbf{Mutex} & \textbf{Lock-free} & \textbf{Mutex} \\
+\midrule
+1  & 87,724  & 70,692  & 11.2 / 13.9 / 17.4    & 13.9 / 17.1 / 19.9 \\
+4  & 195,010 & 186,620 & 17.6 / 33.6 / 38.5    & 17.8 / 34.3 / 39.2 \\
+16 & 250,141 & 247,165 & 63.5 / 72.7 / 82.8    & 64.3 / 73.4 / 82.8 \\
+64 & 256,972 & 256,098 & 247.9 / 277.7 / 309.7 & 248.9 / 277.3 / 307.0 \\
+\bottomrule
+\end{tabular}}
+\end{center}
+
+\exhibit{Results 1 and 2: throughput}{Climbs to four clients, then levels off near 250,000 orders/s: one engine thread is the ceiling.}
+\begin{center}\includegraphics[height=5.2in]{latency_throughput.png}\end{center}
+
+\exhibit{Results 1 and 2: latency percentiles}{Lock-free ahead with 1 and 4 clients; level once the engine is saturated.}
+\begin{center}\includegraphics[width=\linewidth]{latency_percentiles.png}\end{center}
+
+% ---------------------------------------------------------------- result 3
+\exhibit{Result 3: market realism}{5 seeds of 50,000 ticks each, lockstep mode, returns over 10-tick bars. Mean over seeds $\pm$ one standard deviation.}
+\begin{center}
+\resizebox{0.85\linewidth}{!}{%
+\begin{tabular}{l c c}
+\toprule
+\textbf{Market} & \textbf{Excess kurtosis} & \textbf{Autocorrelation of squared returns, lags 1, 2, 5, 10} \\
+\midrule
+Mixed agents         & $5.87 \pm 3.03$  & 0.29,\; 0.19,\; 0.07,\; $-0.01$ \\
+Random traders only  & $-0.04 \pm 0.04$ & 0.10,\; 0.02,\; 0.01,\; 0.00 \\
+Random walk          & $-0.02 \pm 0.04$ & $-0.01$,\; 0.00,\; $-0.01$,\; 0.00 \\
+\bottomrule
+\end{tabular}}
+\end{center}
+
+\exhibit{Result 3: fat tails}{The mixed market's tails sit far above the normal curve; the random market and the random walk follow it.}
+\begin{center}\includegraphics[height=5.2in]{stylized_returns.png}\end{center}
+
+\exhibit{Result 3: volatility clustering}{Big moves follow big moves for several bars in the mixed market only.}
+\begin{center}\includegraphics[height=5.2in]{stylized_acf.png}\end{center}
+
+\exhibit{Result 3: price against fundamental value}{With value traders and market makers the price tracks value; random traders alone wander off.}
+\begin{center}\includegraphics[height=5.3in]{price_path.png}\end{center}
+
+% ---------------------------------------------------------------- result 4
+\exhibit{Result 4: Monte Carlo speed, CPU vs H100}{European call and put, 8 seeds per size. All 160 estimates within 2.04 standard errors of Black-Scholes; none beyond 3.}
+\begin{center}
+\resizebox{0.85\linewidth}{!}{%
+\begin{tabular}{r r r r}
+\toprule
+\textbf{Paths} & \textbf{One CPU thread} & \textbf{NVIDIA H100} & \textbf{Speedup} \\
+\midrule
+$10^4$ & 0.31 ms & 2.39 ms & 0.1$\times$ \\
+$10^5$ & 3.04 ms & 2.39 ms & 1.3$\times$ \\
+$10^6$ & 30.4 ms & 2.95 ms & 10$\times$ \\
+$10^7$ & 304 ms  & 2.97 ms & 102$\times$ \\
+$10^8$ & 3.04 s  & 3.06 ms & 994$\times$ \\
+\bottomrule
+\end{tabular}}
+\end{center}
+
+\exhibit{Result 4: convergence and run time}{Left: error falls as $1/\sqrt{N}$. Right: CPU time grows linearly; GPU time is nearly flat, set-up dominates.}
+\begin{center}\includegraphics[width=\linewidth]{risk_convergence.png}\end{center}
+
+\exhibit{Result 4: live risk engine on the H100}{16-agent market, 20,000 ticks. Option prices within error bars of Black-Scholes; simulated VaR and ES within 1\% of the closed form.}
+\begin{center}\includegraphics[width=\linewidth]{risk_live.png}\end{center}
+
+% ---------------------------------------------------------------- result 5
+\exhibit{Result 5: viewer frame rate}{NVIDIA GeForce RTX 5060 under WSL2, 1280 $\times$ 720, vsync off, a new synthetic book every frame.}
+\begin{center}
+\resizebox{0.85\linewidth}{!}{%
+\begin{tabular}{r r r r}
+\toprule
+\textbf{Levels per side} & \textbf{Frames per second} & \textbf{Median frame} & \textbf{99th percentile frame} \\
+\midrule
+10      & 870 & 1.09 ms & 1.83 ms \\
+100     & 810 & 1.19 ms & 1.77 ms \\
+1,000   & 815 & 1.20 ms & 1.77 ms \\
+10,000  & 722 & 1.35 ms & 1.95 ms \\
+30,000  & 556 & 1.71 ms & 2.37 ms \\
+100,000 & 304 & 3.11 ms & 3.98 ms \\
+\bottomrule
+\end{tabular}}
+\end{center}
+
+\exhibit{Result 5: frame rate and frame time against book depth}{Flat near 1.2 ms up to 10,000 levels; still 304 fps at 100,000 levels per side.}
+\begin{center}\includegraphics[width=\linewidth]{viewer_fps.png}\end{center}
+
+\end{document}

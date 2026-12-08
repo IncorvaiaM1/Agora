@@ -68,9 +68,9 @@ if [[ "$gpu" == 1 ]]; then
     ./build-cuda/agora_tests
 
     if [[ "$quick" == 1 ]]; then
-        ./scripts/risk_run.sh --max-paths 1e6 --seeds 2 --ticks 3000
+        ./scripts/risk_run.sh --build build-cuda --max-paths 1e6 --seeds 2 --ticks 3000
     else
-        ./scripts/risk_run.sh
+        ./scripts/risk_run.sh --build build-cuda
     fi
 
     echo "== figures =="

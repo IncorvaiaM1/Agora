@@ -12,7 +12,7 @@
 # results/risk_agents.csv, results/risk_live.txt.
 set -euo pipefail
 
-build=build-cuda
+build=build
 max_paths=1e8
 seeds=8
 backend=cuda
