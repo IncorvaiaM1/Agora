@@ -1,0 +1,403 @@
+% Agora final report, ECE 6122 Fall 2026.
+% Build:  cd report && pdflatex report.tex && pdflatex report.tex
+% Figures are read straight from ../results, so rerunning the experiments
+% and scripts/plots.py updates the report the next time it is built.
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc}
+\usepackage[hidelinks]{hyperref}
+\usepackage{caption}
+\usepackage{float}
+
+\graphicspath{{../results/}}
+\setlist{itemsep=2pt,topsep=4pt}
+\captionsetup{font=small,labelfont=bf}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{\textbf{Agora}\\[4pt]
+\large An exchange, a market of trading agents, a GPU risk engine\\ and a live order book viewer, built from scratch in C++}
+\author{Michael Incorvaia\\ECE 6122 Advanced Programming Techniques, Fall 2026\\Custom individual final project}
+\date{December 7, 2026}
+
+\begin{document}
+\maketitle
+
+\section*{Overview}
+
+Agora is a small but complete electronic market. A TCP exchange runs a limit order book and a matching engine; sixteen trading agents, each its own process, connect over sockets and trade against each other; a Monte Carlo risk engine on the GPU watches the trade stream and prices options and risk; and an OpenGL viewer draws the whole order book as it moves. All of it is my own C++17, with no networking, threading or numerics library beyond the standard library, POSIX sockets, CUDA's own random number generator, and GLFW and GLEW to open a window.
+
+The project uses all four of the special topics I was eligible for: sockets, \code{std::thread}, CUDA and OpenGL. It was proposed and approved under the working title MarketLab; Agora is the same project with a new name. The statement of work promised six measurable results, and all six were measured:
+
+\begin{enumerate}[label=\textbf{\arabic*.}]
+  \item \textbf{Exchange speed.} With one client the round trip from sending an order to reading its acknowledgement is 11.2\,\textmu s at the median; total throughput levels off near 250,000 orders per second, where the single engine thread is saturated.
+  \item \textbf{Queue comparison.} The lock-free ring is 24\% faster than the mutex queue with one client and 4\% faster with four; past that the two are level. How the engine waits on the ring mattered more than the ring itself.
+  \item \textbf{Market realism.} The mixed market shows fat tails (excess kurtosis 5.9) and volatility clustering; a market of random traders and a random walk show neither.
+  \item \textbf{Risk engine.} All 160 Monte Carlo prices agree with Black-Scholes within their error bars, the error falls as $1/\sqrt{N}$, and an H100 is 994 times faster than one CPU thread at $10^8$ paths.
+  \item \textbf{Viewer.} On an RTX 5060 the viewer draws 870 frames per second for a 10-level book and still 304 for a book of 100,000 levels per side.
+  \item \textbf{Correctness.} The book never crosses, volume is conserved after every command, and the same seed gives a byte-identical trade log on every run, with either queue, and across two machines and two compiler versions.
+\end{enumerate}
+
+The rest of this report explains how the pieces work, shows each result with its figure, and is honest about the places where things went wrong, because several of the most useful things I learned came from exactly those places.
+
+\section{What I built}
+
+Figure~\ref{fig:architecture} is the whole system on one page. Orders flow left to right; market data flows back.
+
+\begin{figure}[h]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+    box/.style={draw, rounded corners=2pt, align=center, font=\small, minimum height=9mm, inner sep=4pt},
+    arrow/.style={-{Latex[length=2mm]}, thick},
+    lbl/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+  \node[box] (agents) {16 agent processes\\\scriptsize market makers, random,\\\scriptsize value, trend};
+  \node[box, right=9mm of agents] (sessions) {Gateway\\\scriptsize one reader thread\\\scriptsize per client};
+  \node[box, right=6mm of sessions] (queue) {Command\\channel\\\scriptsize SPSC or mutex};
+  \node[box, right=6mm of queue, fill=gray!10] (engine) {Matching engine\\\scriptsize one thread,\\\scriptsize no locks};
+  \node[box, right=8mm of engine] (logs) {Trade, command\\and tick logs};
+  \node[box, below=9mm of engine] (feed) {Market data feed};
+  \node[box, below=9mm of queue] (risk) {Risk engine\\\scriptsize CUDA, observer};
+  \node[box, below=9mm of sessions] (viewer) {Viewer\\\scriptsize OpenGL, observer};
+  \draw[arrow] (agents) -- node[lbl, above=2pt]{TCP} (sessions);
+  \draw[arrow] (sessions) -- (queue);
+  \draw[arrow] (queue) -- (engine);
+  \draw[arrow] (engine) -- (logs);
+  \draw[arrow] (engine) -- node[lbl, right=2pt]{events} (feed);
+  % One TCP "bus" from the feed back to every client.
+  \coordinate (bus) at ($(feed.south)+(0,-5mm)$);
+  \draw[thick] (feed.south) -- (bus) -- (bus -| agents.south);
+  \draw[arrow] (bus -| agents.south) -- (agents.south);
+  \draw[arrow] (bus -| viewer.south) -- (viewer.south);
+  \draw[arrow] (bus -| risk.south) -- (risk.south);
+  \node[lbl, below=1pt] at ($(bus)!0.5!(bus -| agents.south)$) {TCP: acknowledgements, trades, ticks; book depth for the viewer};
+\end{tikzpicture}}
+\caption{Agora's architecture. Every arrow labelled TCP is a real socket on the loopback interface (or across nodes); the risk engine and the viewer connect exactly like agents but as read-only observers.}
+\label{fig:architecture}
+\end{figure}
+
+The project was built in three tiers, so that the first one alone would be a complete, gradable project and each later one only adds to it:
+
+\begin{itemize}
+  \item \textbf{Tier 1, sockets and threads:} the exchange, the agents, the benchmarks and the market statistics. Results 1, 2, 3 and 6.
+  \item \textbf{Tier 2, CUDA:} the Monte Carlo option pricer and risk engine. Result 4.
+  \item \textbf{Tier 3, OpenGL:} the live depth viewer. Result 5.
+\end{itemize}
+
+One rule shaped everything: the matching engine never touches a socket, a thread or a file. It is a pure function from an ordered list of commands to a list of events. That one decision is what made the engine easy to test, made replay a fifty-line program, and made deterministic simulation possible at all.
+
+\section{Custom classes and special topics}
+
+Table~\ref{tab:classes} lists the classes I wrote and which special topic each one exercises. Every class and public function has a Doxygen comment in its header, and the headers are the best place to read the design in detail.
+
+\begin{table}[!htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{4.3cm} X l}
+\toprule
+\textbf{Class} & \textbf{What it does} & \textbf{Topic} \\
+\midrule
+\code{Order}, \code{OrderBook}, \code{MatchingEngine} & Price-time priority matching, invariant and conservation checks & core \\
+\code{CommandLogWriter}/\code{Reader}, \code{TradeLogWriter} & Binary command log for exact replay; CSV trade log & core \\
+\code{Socket}, \code{FrameReader}, \code{ClientConnection} & RAII POSIX TCP socket; reassembling messages from a byte stream & sockets \\
+\code{Gateway}, \code{Session} & Acceptor thread plus one reader thread per client & sockets, threads \\
+\code{SpscRingBuffer}, \code{MutexQueue} & Lock-free ring and mutex queue, compared in result 2 & threads \\
+\code{CommandChannel} (\code{SpscChannel}, \code{MutexChannel}) & One interface over both queues, chosen at run time & threads \\
+\code{ExchangeServer}, \code{MarketDataFeed} & Engine thread, live and lockstep modes, data fan-out & sockets, threads \\
+\code{Agent}, \code{AgentRunner} and four strategies & Position and order bookkeeping; market maker, random, value and trend traders & sockets \\
+\code{PathGenerator}: \code{CpuPathGenerator}, \code{CudaPathGenerator} & Exact geometric Brownian motion samples, one CPU thread or the GPU & CUDA \\
+\code{OptionPricer}, \code{RiskMonitor} & Monte Carlo prices with error bars; live VaR and expected shortfall & CUDA \\
+\code{DepthHistory}, \code{SyntheticBook} & The book over time as heatmap columns; synthetic books for benchmarking & OpenGL \\
+\code{DepthRenderer} & OpenGL 3.3 heatmap, mid-price line and depth ladder & OpenGL, threads \\
+\bottomrule
+\end{tabularx}
+\caption{The custom classes: about 9,300 lines of C++ and CUDA, plus 2,400 lines of tests and 1,200 of scripts.}
+\label{tab:classes}
+\end{table}
+
+\section{How it works}
+
+\subsection{The matching engine}
+
+Prices are integers, counted in ticks, never floating point; that way two prices are either equal or they are not, and a trade log written on one machine is byte for byte the trade log written on another. Each side of the book is a \code{std::map} from price to a level, sorted best price first, and each level is a FIFO list of orders, which is exactly price-time priority: better prices trade first, and at the same price, older orders trade first. A hash map from order id to the order's position in its list makes a cancel cost one lookup, not a search.
+
+The engine checks itself. After every command in the tests (and in \code{agora\_replay -{}-verify}) it confirms that the book is not crossed, that no level is empty, that every level's cached total matches its orders, and that volume is conserved: every share accepted is either filled, cancelled or still resting, and buys filled equal sells filled equal traded volume.
+
+\subsection{Sockets and threads}
+
+Clients speak a compact binary protocol: a 4-byte header with the payload length and a type, then fixed fields written one at a time in little-endian order, never by copying structs, so there is no padding or byte-order surprise. TCP delivers bytes, not messages, so a \code{FrameReader} reassembles frames however the bytes are split; the tests feed it one byte at a time to be sure.
+
+The gateway has one acceptor thread and one reader thread per client. Each reader decodes frames and pushes them into a \code{CommandChannel}; the engine thread is the only consumer, the only thread that touches the book and the only one that writes to sockets, so the engine itself needs no locks at all. Replies are batched: the engine handles up to 256 messages, then flushes each client's buffer with a single \code{send}. Two channel implementations sit behind one interface:
+
+\begin{itemize}
+  \item \code{MutexChannel}: one shared queue guarded by a mutex and condition variables. Simple, and every reader thread contends for the same lock.
+  \item \code{SpscChannel}: one lock-free single-producer single-consumer ring per client, which the engine thread polls round robin. No locks and no contention; the price is that the engine has to poll.
+\end{itemize}
+
+\subsection{Two clocks: live and lockstep}
+
+My first plan said two runs with the same seed would give identical trade logs. That is false for a real networked exchange: with sixteen processes writing to sockets, which order arrives first is decided by the operating system's scheduler, not by the seed. So the exchange has two modes.
+
+\textbf{Live mode} matches orders the moment they arrive and publishes a tick every few milliseconds. It is realistic and it is what the latency benchmark measures, but no two runs are alike. Even so, the exchange logs every command in the order it sequenced them, and replaying that log through a fresh engine reproduces the trade log exactly.
+
+\textbf{Lockstep mode} runs on a simulation clock. Each tick the exchange sends every agent a snapshot of the market, holds their orders until every agent says it is done, then matches the held orders agent by agent in an order drawn from the seeded random number generator. Arrival timing no longer matters at all, so the same seed gives the same market every time. Agents draw all their randomness from a portable generator (xoshiro256**), because the standard library's distributions differ between compilers, and the trend agent computes its moving averages in integer fixed-point arithmetic for the same reason.
+
+\subsection{The agents}
+
+\begin{itemize}
+  \item \textbf{Market makers} keep a bid and an ask a few ticks either side of a centre price, and lean their quotes against their inventory: long, they lower both quotes to sell more and buy less.
+  \item \textbf{Zero-intelligence traders} send random limit and market orders around the mid price. They have no strategy at all, which makes them the baseline: whatever structure appears in a market of only these comes from the order book itself.
+  \item \textbf{Value traders} see the exchange's fundamental value through noise and trade toward it, pulling the price back when it strays.
+  \item \textbf{Trend followers} buy when a fast moving average is above a slow one and sell when it is below. Buying into rises and selling into falls feeds back on the price.
+\end{itemize}
+
+\subsection{The risk engine}
+
+Under geometric Brownian motion the price at a horizon $T$ has an exact distribution,
+\[
+  S_T = S_0 \exp\!\left( \left(\mu - \tfrac{1}{2}\sigma^2\right) T + \sigma \sqrt{T}\, Z \right), \qquad Z \sim N(0,1),
+\]
+so one normal draw is one exact sample and there is no time stepping, and no discretisation error, for payoffs that depend only on $S_T$. That leaves Monte Carlo noise as the only error, which is exactly what result 4 sets out to measure.
+
+On the GPU, every thread gets its own random stream from cuRAND's Philox generator, keyed by the seed and the thread index, so threads never share state and the result does not depend on how the GPU schedules them. Each thread simulates a batch of paths and keeps its own running sum and sum of squares of the payoff; only those two numbers per thread come back to the host. That is why $10^8$ paths need no more memory than $10^4$. The CPU version does the same arithmetic on one thread and is the reference both for correctness and for the speedup.
+
+Live, the risk engine connects to the exchange as an observer. Every 1,000 ticks it estimates volatility from the prices it has seen, prices an at-the-money call and put, and simulates the price 1,000 ticks ahead to get every agent's 99\% value at risk and expected shortfall, each next to its closed-form value.
+
+\subsection{The viewer}
+
+The viewer asks the exchange for the full depth of the book after every tick, through a message the agents never receive, so it changes nothing about the market or its determinism. A network thread reads the socket and hands snapshots to the render thread, so drawing never waits on the network.
+
+The heatmap lives on the GPU as a two-channel float texture, one column per snapshot (bid quantity in one channel, ask quantity in the other), used as a ring buffer. A new snapshot uploads one column, and the scrolling is just an offset added to the texture coordinate in the fragment shader, so nothing old is ever sent again. Quantities are stored as $\log(1+q)$ so that one huge order does not wash out everything else. The current book is drawn on the right as one bar per price level, all in one instanced draw call.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\linewidth]{price_path.png}
+\caption{Price against the exchange's fundamental value for one seed. With value traders and market makers in the mix (top), the price tracks the fundamental; with only random traders (bottom), it wanders off on its own.}
+\label{fig:price}
+\end{figure}
+
+\section{Results}
+
+All of Tier 1 and Tier 2 was measured on PACE-ICE: latency on a CPU node with 12 cores of an Intel Xeon Platinum 8462Y+ (GCC 12.3), and the GPU work on an NVIDIA H100 80GB node (CUDA 12.9). The viewer needs a screen, so it was measured on my desktop, an RTX 5060 under WSL2. Every result folder has an \code{environment} file recording the machine, compiler and git commit behind its numbers, and one script reproduces each result.
+
+\subsection{Results 1 and 2: exchange speed, and mutex versus lock-free queue}
+
+Each benchmark client sends limit orders and times every round trip: from just before an order is sent to the moment its acknowledgement has been read. That path covers the client's socket, the session thread, the queue, the matching engine and the way back. Each client keeps one order in flight, which gives the cleanest latency numbers. I ran 1, 4, 16 and 64 clients, 20,000 orders each, 5 repeats, for each queue; Table~\ref{tab:latency} gives the medians.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{r rr rr}
+\toprule
+& \multicolumn{2}{c}{\textbf{Orders per second}} & \multicolumn{2}{c}{\textbf{Round trip p50 / p99 / p99.9 (\textmu s)}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+\textbf{Clients} & \textbf{Lock-free} & \textbf{Mutex} & \textbf{Lock-free} & \textbf{Mutex} \\
+\midrule
+1  & 87,724  & 70,692  & 11.2 / 13.9 / 17.4    & 13.9 / 17.1 / 19.9 \\
+4  & 195,010 & 186,620 & 17.6 / 33.6 / 38.5    & 17.8 / 34.3 / 39.2 \\
+16 & 250,141 & 247,165 & 63.5 / 72.7 / 82.8    & 64.3 / 73.4 / 82.8 \\
+64 & 256,972 & 256,098 & 247.9 / 277.7 / 309.7 & 248.9 / 277.3 / 307.0 \\
+\bottomrule
+\end{tabular}
+\caption{Throughput and round-trip latency, median of 5 repeats (PACE-ICE, 12 cores).}
+\label{tab:latency}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.62\linewidth]{latency_throughput.png}\\[6pt]
+\includegraphics[width=\linewidth]{latency_percentiles.png}
+\caption{Top: throughput against clients. Bottom: latency percentiles. Bars show the full range of the 5 repeats.}
+\label{fig:latency}
+\end{figure}
+
+Three things stand out.
+
+\textbf{The engine is the ceiling.} Throughput climbs from 88,000 to 195,000 orders per second going from one client to four, then flattens near 250,000. There is one engine thread, and once it is busy all the time, more clients just wait longer: latency grows roughly in proportion to the number of clients, from 18\,\textmu s at four to 248\,\textmu s at sixty-four, which is what a single queue being served at a fixed rate looks like.
+
+\textbf{The queue matters only when the engine is not saturated.} With one client the lock-free ring is 24\% faster; with four, 4\%; from sixteen on, the two are within about 1\%. Once the engine thread is the bottleneck, saving a lock on the way in cannot help, because the engine spends its time on socket system calls and matching, not on the queue.
+
+\textbf{How you wait on a lock-free queue matters more than the queue.} My first version of the lock-free engine called \code{std::this\_thread::yield()} whenever its rings were empty. On a shared PACE node that handed the engine's core to whatever else was runnable, and the engine is the one thread every client is waiting for; about half the repeats from four clients up ran 20 to 40\% slower, while the mutex queue, which sleeps on a condition variable and is woken directly, was steady. Changing the wait to spin with the CPU's \code{pause} instruction first, yielding only after a longer idle stretch, made the four-client runs steady and put the ring ahead. With 16 and 64 clients there are more threads than cores (34 and 130 threads on 12 cores), and there 2 of the 5 lock-free repeats were still noticeably slower, by up to 36\%, while the mutex repeats stayed within 1\%: a thread that busy-waits loses more than one that sleeps when the scheduler takes its core away. That is the honest answer to result 2.
+
+\subsection{Result 3: does the market look like a market?}
+
+Real returns have two famous properties that a random walk does not: fat tails, meaning big moves happen far more often than a normal distribution allows, and volatility clustering, meaning big moves follow big moves. I ran the mixed market (2 market makers, 6 random traders, 4 value traders and 4 trend followers) and a market of 16 random traders, each for 5 seeds of 50,000 ticks in lockstep mode, and compared both with a simulated random walk of the same volatility. Returns are measured over 10-tick bars.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{l c c}
+\toprule
+\textbf{Market} & \textbf{Excess kurtosis} & \textbf{Autocorrelation of squared returns, lags 1, 2, 5, 10} \\
+\midrule
+Mixed agents         & $5.87 \pm 3.03$  & 0.29,\; 0.19,\; 0.07,\; $-0.01$ \\
+Random traders only  & $-0.04 \pm 0.04$ & 0.10,\; 0.02,\; 0.01,\; 0.00 \\
+Random walk          & $-0.02 \pm 0.04$ & $-0.01$,\; 0.00,\; $-0.01$,\; 0.00 \\
+\bottomrule
+\end{tabular}
+\caption{Stylized facts, mean over 5 seeds ($\pm$ one standard deviation over seeds).}
+\label{tab:stylized}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.49\linewidth]{stylized_returns.png}\hfill
+\includegraphics[width=0.49\linewidth]{stylized_acf.png}
+\caption{Left: distribution of returns on a log scale against the normal curve; the mixed market's tails sit far above it. Right: autocorrelation of squared returns against lag.}
+\label{fig:stylized}
+\end{figure}
+
+The mixed market has both properties and the other two have neither (Table~\ref{tab:stylized}, Figure~\ref{fig:stylized}). Its excess kurtosis ranges from 2.8 to 11.5 across seeds, and its volatility clustering lasts several bars. A market of random traders is no fatter-tailed than a coin, so the structure really does come from the strategies interacting and not from the order book mechanics alone. And as Figure~\ref{fig:price} shows, the mixed market's price follows its fundamental value while the random market's does not.
+
+Three honest limits:
+
+\begin{itemize}
+  \item Mixed-market returns are positively autocorrelated at lag 1 (0.21), which real markets are not; that is the trend followers' doing. The random market's lag-1 autocorrelation is $-0.37$, which is bid-ask bounce: trades alternate between hitting the bid and lifting the ask.
+  \item The clustering fades by about lag 10, much faster than in real data.
+  \item One parameter was changed after seeing a result. In the first run, one seed out of five gave an excess kurtosis of 953. I traced it: the fundamental fell about 600 ticks, all four value traders hit their 2,000-share position limit and stopped selling, the price stayed about 560 ticks too high, then fell 270 ticks in a single step when the bids ran out. Raising the limit to 20,000 shares fixed it. That is a calibration choice, and I would rather say so than hide it.
+\end{itemize}
+
+\subsection{Result 4: Monte Carlo against Black-Scholes, and the GPU speedup}
+
+The test case is a European call and put with spot 100, strike 105, a 5\% interest rate, 20\% volatility and one year to maturity, whose exact Black-Scholes prices are 8.0214 and 7.9004. Each was priced for $N = 10^4$ to $10^8$ paths with 8 different seeds, on one CPU thread and on the H100.
+
+\textbf{Accuracy.} All 160 estimates agree with Black-Scholes within their own error bars. 116 lie within one standard error and 158 within two, where chance alone predicts about 109 and 152; the largest deviation is 2.04 standard errors, and none is beyond 3. In other words the errors are exactly the size the statistics say they should be, which is the strongest check there is that both generators are right.
+
+\textbf{Convergence.} The root-mean-square error of the call falls from 0.091 at $10^4$ paths to 0.0012 at $10^8$ on the CPU, and from 0.13 to 0.00097 on the GPU; a pure $1/\sqrt{N}$ law predicts a factor of 100 over that range, and the reported standard error falls by exactly that factor (Figure~\ref{fig:risk}, left).
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{r r r r}
+\toprule
+\textbf{Paths} & \textbf{One CPU thread} & \textbf{H100} & \textbf{Speedup} \\
+\midrule
+$10^4$ & 0.31 ms & 2.39 ms & 0.1$\times$ \\
+$10^5$ & 3.04 ms & 2.39 ms & 1.3$\times$ \\
+$10^6$ & 30.4 ms & 2.95 ms & 10$\times$ \\
+$10^7$ & 304 ms  & 2.97 ms & 102$\times$ \\
+$10^8$ & 3.04 s  & 3.06 ms & 994$\times$ \\
+\bottomrule
+\end{tabular}
+\caption{Median time per estimate, call and put pooled.}
+\label{tab:speed}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{risk_convergence.png}
+\caption{Left: error against paths, with the reported standard error as the $1/\sqrt{N}$ reference. Right: run time; the gap between the lines is the GPU speedup.}
+\label{fig:risk}
+\end{figure}
+
+\textbf{Speed.} The CPU time grows exactly linearly, about 33 million paths per second. The GPU time is almost flat, from 2.4 to 3.1 milliseconds over four orders of magnitude (Table~\ref{tab:speed}). That flatness is itself the interesting part: up to $10^7$ paths the GPU's time is not simulation at all but a fixed cost per call, allocating and freeing device memory, launching the kernel and copying back one pair of sums per thread. The fastest single GPU call at $10^4$ paths took 0.38\,ms, so most of the 2.4\,ms median is that set-up; reusing device buffers between calls would remove most of it. Below about $10^5$ paths, one CPU thread is simply faster, and at $10^8$ the GPU is 994 times faster.
+
+\textbf{Live.} Watching a 16-agent mixed market for 20,000 ticks on the H100 (Figure~\ref{fig:risklive}), 38 of the 40 option prices lie within two standard errors of Black-Scholes, with the largest deviation 2.87, about what chance gives for 40 estimates; the simulated value at risk and expected shortfall of one share stay within 0.6\% and 0.9\% of the closed form, and every agent's value at risk within 0.25\%.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{risk_live.png}
+\caption{The live risk engine on the H100. Left: Monte Carlo price of an at-the-money call against Black-Scholes. Right: 99\% value at risk and expected shortfall of one share over the next 1,000 ticks.}
+\label{fig:risklive}
+\end{figure}
+
+The first live run on the GPU caught a real bug. The positions it reported were slightly off, for example 243 shares for one agent where the trade log said 203, even though every price matched my CPU run of the same market. The cause: the risk engine set up the GPU before connecting, and on the H100 that took long enough that the market started without it, so it missed the opening trades. It now connects first, prints that it is connected, and the launch script waits for that line before starting the agents. After the fix, its positions and volatility path are identical to a CPU run on a different machine.
+
+\subsection{Result 5: viewer frame rate against book depth}
+
+A live Agora book holds a few dozen levels per side, far too few to see how drawing cost grows with depth, so the benchmark feeds the renderer a new synthetic book every frame with an exact number of levels per side, with vsync off, for 5 seconds per size, in a 1280 by 720 window.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{r r r r}
+\toprule
+\textbf{Levels per side} & \textbf{Frames per second} & \textbf{Median frame} & \textbf{99th percentile frame} \\
+\midrule
+10      & 870 & 1.09 ms & 1.83 ms \\
+100     & 810 & 1.19 ms & 1.77 ms \\
+1,000   & 815 & 1.20 ms & 1.77 ms \\
+10,000  & 722 & 1.35 ms & 1.95 ms \\
+30,000  & 556 & 1.71 ms & 2.37 ms \\
+100,000 & 304 & 3.11 ms & 3.98 ms \\
+\bottomrule
+\end{tabular}
+\caption{Viewer frame rate on an NVIDIA GeForce RTX 5060 (OpenGL 4.6 through Mesa's Direct3D 12 driver under WSL2).}
+\label{tab:viewer}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{viewer_fps.png}
+\caption{Frame rate and frame time against book depth.}
+\label{fig:viewer}
+\end{figure}
+
+Up to about 10,000 levels per side the frame time sits near a floor of 1.1 to 1.3\,ms that has nothing to do with the book: presenting the frame through WSL2's window system, polling events, and uploading one heatmap column. Past that, the work that grows with the book takes over, binning every level into the heatmap column on the CPU and uploading and drawing one bar per level, and the frame time roughly doubles from 30,000 to 100,000 levels. Even at 100,000 levels per side, thousands of times deeper than any book Agora actually produces, the viewer runs at 304 frames per second, five times a 60\,Hz display.
+
+My first attempt at this measurement quietly ran on the CPU: Mesa's software renderer, which WSL2 falls back to when it cannot reach the GPU. It was not useless, because it gives a fair comparison on the same machine: the software renderer managed 775 frames per second at 10 levels, nearly the same as the GPU because the fixed floor dominates both, but only 19.5 at 100,000, so the GPU is about 15 times faster on the deepest book. A few frames per run took 30 to 170\,ms while the 99th percentile stayed under 4\,ms; those are isolated stalls in WSL2's window system, not steady cost.
+
+\subsection{Result 6: correctness}
+
+\begin{itemize}
+  \item \textbf{The book never crosses and volume is conserved.} Checked after every single command in the tests and in every replay with \code{-{}-verify}, and once at the end of every exchange run. No run has ever failed it.
+  \item \textbf{Same seed, same trade log.} Two lockstep runs of the mixed market give byte-identical trade logs, whether the engine is fed by the lock-free ring or the mutex queue. The market statistics of result 3 came out identical, to every printed digit, under GCC 11 on Ubuntu and GCC 12 on PACE-ICE; the live risk engine's positions and volatility path were identical between a CPU run on my machine and a GPU run on PACE-ICE.
+  \item \textbf{Replay.} The command log of any session, live sessions included, replays through a fresh engine to the same trade log, byte for byte.
+  \item \textbf{Tests.} 70 test cases cover the book, the engine, the protocol, both queues under real threads, the exchange over real TCP sockets, all four strategies, the risk engine on the CPU and the GPU, and the viewer's history. The full suite passes under GCC 13; earlier stages of it passed under GCC 11, on PACE-ICE under GCC 12 (with the GPU test running on the H100), and under AddressSanitizer and UndefinedBehaviorSanitizer. The build has zero warnings with \code{-Wall -Wextra -Wpedantic -Wshadow -Wconversion} treated as errors.
+\end{itemize}
+
+\section{What went wrong, and what it taught me}
+
+Most of what I learned came from the five times a result looked wrong:
+
+\begin{enumerate}
+  \item \textbf{A lock-free queue lost to a mutex.} It was not the queue; it was \code{yield()} giving away the one core everyone was waiting for. Waiting strategy is part of the data structure.
+  \item \textbf{One seed in five had a kurtosis of 953.} Not a bug in the statistics, but a market that broke when its stabilisers ran out of room. Outliers are worth tracing before averaging away.
+  \item \textbf{The GPU risk engine reported the wrong positions.} Slow start-up made it join late. Anything that has to see a stream from the beginning has to prove it is listening before the stream starts.
+  \item \textbf{The heatmap was blank.} The first depth snapshot of a session is an empty book, which anchored the price grid at zero. The test I added now covers exactly that case.
+  \item \textbf{The first viewer benchmark measured the CPU.} Always print which device actually did the work; the benchmark now records the renderer in its output.
+\end{enumerate}
+
+\section{Building and running}
+
+The README in the repository has every command; briefly:
+
+\begin{itemize}
+  \item \textbf{Headless build} (exchange, agents, risk engine on the CPU, all tests): needs only a C++17 compiler and CMake, and is the configuration for PACE-ICE.\\
+  \code{cmake -S . -B build -DAGORA\_WITH\_CUDA=OFF -DAGORA\_WITH\_GL=OFF \&\& cmake -{}-build build -j}
+  \item \textbf{Results 1, 2 and 3:} \code{./scripts/pace\_run.sh} on a PACE-ICE compute node.
+  \item \textbf{Result 4:} \code{./scripts/pace\_run.sh -{}-gpu} on a PACE-ICE GPU node (after \code{module load cuda}).
+  \item \textbf{Result 5:} \code{./scripts/viewer\_run.sh} on a machine with a display; under WSL2, set \code{MESA\_D3D12\_DEFAULT\_ADAPTER\_NAME} to choose the GPU on a machine with two.
+  \item \textbf{A market to watch:} \code{./scripts/run\_market.sh -{}-mix "mm:2,zi:6,value:4,trend:4" -{}-live -{}-tick-ms 20 -{}-ticks 3000 -{}-viewer}
+\end{itemize}
+
+Third-party code is limited to doctest (header-only, for the tests), GLFW 3.3 and GLEW 2.2 (the viewer's window and OpenGL loading) and cuRAND (part of the CUDA toolkit).
+
+\section{The statement of work, point by point}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X l}
+\toprule
+\textbf{Promised} & \textbf{Delivered} & \textbf{Section} \\
+\midrule
+1. Throughput and p50/p99/p99.9 latency vs clients (1, 4, 16, 64) & Measured, both queues, 5 repeats & 4.1 \\
+2. Mutex vs lock-free queue & Measured; lock-free wins below saturation & 4.1 \\
+3. Kurtosis and autocorrelation vs random walk & Measured over 5 seeds, plus a random-trader baseline & 4.2 \\
+4. MC vs Black-Scholes, $1/\sqrt{N}$, $10^4$ to $10^8$; GPU speedup & All 160 estimates within error; 994$\times$ at $10^8$ & 4.3 \\
+5. Viewer frame rate vs levels drawn; video & 304 to 870 fps on an RTX 5060; video submitted & 4.4 \\
+6. Never crosses; volume conserved; identical logs & All hold; identical logs in lockstep mode and by replay & 4.5 \\
+\bottomrule
+\end{tabularx}
+\caption{Every result in the approved statement of work.}
+\end{table}
+
+One promise needed rewording rather than changing: ``two runs with the same seed produce byte-identical trade logs'' holds for lockstep runs, and live runs reproduce exactly by replay, for the reason explained in Section~3.3.
+
+\end{document}

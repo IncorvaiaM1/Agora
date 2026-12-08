@@ -10,7 +10,7 @@ The approved statement of work for this project was submitted under the working 
 |---|---|
 | Student | Michael Incorvaia (individual project, no team) |
 | Special topics | Sockets, `std::thread` (core); CUDA (risk engine); OpenGL (viewer) |
-| Status | All three tiers built and all six results measured: 1 to 4 and 6 on PACE-ICE, 5 on an RTX 5060 under WSL2. Remaining: report and video. See [PLAN.md](PLAN.md) |
+| Status | All three tiers built and all six results measured: 1 to 4 and 6 on PACE-ICE, 5 on an RTX 5060 under WSL2. Report in `report/`. Remaining: the video. See [PLAN.md](PLAN.md) |
 
 ---
 
@@ -74,7 +74,7 @@ The project is built in three tiers. Tier 1 (exchange + agents) is a complete pr
 | 5 | Viewer frame rate vs number of book levels drawn |
 | 6 | Correctness: book never crosses, volume is conserved, and lockstep or replayed runs give byte-identical trade logs |
 
-Plots and CSVs land in `results/`.
+Plots and CSVs land in `results/`. The full write-up is the report, `report/report.pdf` (source `report/report.tex`, built with `pdflatex`; its figures come straight from `results/`).
 
 ### Results
 
@@ -374,6 +374,7 @@ tests/           doctest unit tests
 scripts/         run, benchmark, statistics, plotting and packaging scripts
 results/         CSVs and plots used in the report
 third_party/     vendored dependencies
+report/          final report (LaTeX source and PDF)
 PLAN.md          plan and timeline
 ```
 

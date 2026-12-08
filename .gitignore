@@ -32,3 +32,8 @@ logs/
 
 # Submission archive
 Final_Project.zip
+
+# LaTeX build files (the report PDF itself IS committed)
+report/*.aux
+report/*.out
+report/*.toc
