@@ -4,7 +4,7 @@ A small electronic market written from scratch in C++17: a TCP exchange with a l
 
 Michael Incorvaia, ECE 6122 Fall 2026, custom individual final project (approved under the working title MarketLab).
 
-**Video:** _add link_ · **Report:** [`report/report.pdf`](report/report.pdf)
+**Video:** [youtu.be/CyPzea6MBto](https://youtu.be/CyPzea6MBto) · **Report:** [`report/report.pdf`](report/report.pdf)
 
 | Special topic | Where |
 |---|---|
